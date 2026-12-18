@@ -83,14 +83,26 @@ object KatHttp3OkHttpTransport {
         object : DnsResolver {
             override fun resolve(host: String, port: Int): List<ResolvedAddress> {
                 var lastError: Exception? = null
+                val startedAt = System.currentTimeMillis()
                 for (resolver in resolvers) {
                     try {
                         val result = resolver.resolve(host, port)
-                        if (result.isNotEmpty()) return result
+                        if (result.isNotEmpty()) {
+                            // Dedupe + cap: native races these staggered; log the
+                            // exact IPs so a handshake timeout screenshot shows
+                            // whether resolution or UDP path is at fault.
+                            val deduped = result.distinctBy { it.ip to it.port }.take(8)
+                            KatHttp3Diagnostics.recordResolved(
+                                host, deduped.map { it.ip },
+                                System.currentTimeMillis() - startedAt,
+                            )
+                            return deduped
+                        }
                     } catch (e: Exception) {
                         lastError = e
                     }
                 }
+                KatHttp3Diagnostics.recordResolveFailed(host, lastError ?: Exception("empty"))
                 lastError?.let { throw it }
                 return emptyList()
             }
@@ -222,7 +234,9 @@ object KatHttp3OkHttpTransport {
         return synchronized(this) {
             katClient ?: run {
                 val shared = OkHttpManager.instance().client
-                val connect = shared.connectTimeoutMillis().toLong().coerceAtLeast(1)
+                // Multi-IP staggered race needs room: shared OkHttp connect
+                // timeout (often 10s) was eaten by the first dead IP.
+                val connect = shared.connectTimeoutMillis().toLong().coerceAtLeast(15_000L)
                 val read = shared.readTimeoutMillis().toLong().coerceAtLeast(1)
                 val write = shared.writeTimeoutMillis().toLong().coerceAtLeast(1)
                 KatHttp3Client(

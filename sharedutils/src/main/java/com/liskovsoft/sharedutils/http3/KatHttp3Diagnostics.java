@@ -106,6 +106,14 @@ public final class KatHttp3Diagnostics {
         add("KatHttp3: headers received (" + safeHost(host) + "), HTTP " + statusCode + ", " + elapsedMs + "ms");
     }
 
+    public static synchronized void recordResolved(String host, java.util.List<String> ips, long elapsedMs) {
+        add("KatHttp3: resolved " + safeHost(host) + " -> " + ips + " in " + elapsedMs + "ms");
+    }
+
+    public static synchronized void recordResolveFailed(String host, Throwable error) {
+        add("KatHttp3: resolve failed (" + safeHost(host) + ", " + describeFailure(error) + ")");
+    }
+
     public static synchronized void recordPoTokenStage(String stage) {
         add("PoToken: " + stage);
     }
