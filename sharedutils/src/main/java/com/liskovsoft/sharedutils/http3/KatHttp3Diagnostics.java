@@ -133,6 +133,14 @@ public final class KatHttp3Diagnostics {
         add("KatHttp3: resolve failed (" + safeHost(host) + ", " + describeFailure(error) + ")");
     }
 
+    public static synchronized void recordRetry(String host, int attempt, Throwable error) {
+        add("KatHttp3: retry " + attempt + " (" + safeHost(host) + ", " + describeFailure(error) + ")");
+    }
+
+    public static synchronized void recordTcpFallback(String host) {
+        add("KatHttp3: non-H3 host, TCP fallback (" + safeHost(host) + ")");
+    }
+
     public static synchronized void recordPoTokenStage(String stage) {
         add("PoToken: " + stage);
     }

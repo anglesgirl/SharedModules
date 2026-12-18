@@ -10,7 +10,9 @@ import dev.kathttp3.ResolvedAddress
 import dev.kathttp3.KatHttp3Call
 import dev.kathttp3.KatHttp3Client
 import dev.kathttp3.KatHttp3ClientConfig
+import dev.kathttp3.KatHttp3Exception
 import dev.kathttp3.KatHttp3Header
+import dev.kathttp3.KatHttp3TimeoutPhase
 import dev.kathttp3.KatHttp3Request
 import dev.kathttp3.KatHttp3RequestBody
 import dev.kathttp3.KatHttp3StreamEvent
@@ -138,26 +140,46 @@ object KatHttp3OkHttpTransport {
             if (request.header("Upgrade") != null || request.header("Connection")?.contains("upgrade", true) == true) {
                 throw IOException("KatHttp3 does not support WebSocket upgrade requests")
             }
-            val call = client().executeStreaming(toKatRequest(request))
-            val stream = H3ResponseStream(
-                call,
-                request,
-                transport,
-                chain.readTimeoutMillis().toLong(),
-                responseHeadersTimeoutFor(request),
-            ) {
-                chain.call().isCanceled
+            // Non-H3 helper hosts (QR image for login) must not block on QUIC:
+            // they have no H3 endpoint, so use plain OkHttp for them only.
+            if (host in NON_H3_HOSTS) {
+                KatHttp3Diagnostics.recordTcpFallback(host)
+                return chain.proceed(request)
             }
-            val headersStartedAt = System.currentTimeMillis()
-            val headers = stream.awaitHeaders()
-            KatHttp3Diagnostics.recordHeadersReceived(host, headers.first, System.currentTimeMillis() - headersStartedAt)
-            val responseBody = KatStreamingResponseBody(headers.second, stream)
+            // UDP path is intermittently lossy on device: handshake/connect
+            // timeouts succeed on retry (same IPs, H3 200 in <1s). Retry up
+            // to 3 attempts before surfacing failure; user cancel stops it.
+            var headers: Pair<Int, okhttp3.Headers>? = null
+            var stream: H3ResponseStream? = null
+            var attempt = 0
+            while (true) {
+                attempt++
+                val call = client().executeStreaming(toKatRequest(request))
+                val s2 = H3ResponseStream(
+                    call, request, transport,
+                    chain.readTimeoutMillis().toLong(),
+                    responseHeadersTimeoutFor(request),
+                ) { chain.call().isCanceled }
+                try {
+                    val headersStartedAt = System.currentTimeMillis()
+                    headers = s2.awaitHeaders()
+                    stream = s2
+                            break
+                } catch (e: Exception) {
+                    if (attempt >= 3 || chain.call().isCanceled || !isRetryable(e) || !isReplayable(request)) throw e
+                    KatHttp3Diagnostics.recordRetry(host, attempt, e)
+                    Thread.sleep(300L * attempt)
+                }
+            }
+            val headers2 = headers!!
+            val stream2 = stream!!
+            val responseBody = KatStreamingResponseBody(headers2.second, stream2)
             return Response.Builder()
                 .request(request)
                 .protocol(Protocol.QUIC)
-                .code(headers.first)
+                .code(headers2.first)
                 .message("")
-                .headers(headers.second)
+                .headers(headers2.second)
                 .body(responseBody)
                 .build()
         } catch (e: Exception) {
@@ -169,6 +191,24 @@ object KatHttp3OkHttpTransport {
             transport.failed(e)
             throw IOException("KatHttp3 HTTP/3 transport is unavailable", e)
         }
+    }
+
+    private val NON_H3_HOSTS = setOf("api.qrserver.com")
+
+    private fun isRetryable(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is KatHttp3Exception.Timeout &&
+                (cur.phase == KatHttp3TimeoutPhase.Handshake || cur.phase == KatHttp3TimeoutPhase.Connect)) return true
+            if (cur is InterruptedException) return true
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun isReplayable(request: Request): Boolean {
+        val body = request.body() ?: return true
+        return try { !body.isOneShot() } catch (_: Exception) { request.method() == "GET" || request.method() == "HEAD" }
     }
 
     private fun toKatRequest(request: Request): KatHttp3Request {
@@ -243,7 +283,7 @@ object KatHttp3OkHttpTransport {
                     config = KatHttp3ClientConfig(
                         connectTimeoutMillis = connect,
                         requestTimeoutMillis = MAX_OPEN_TIMEOUT_MS,
-                        idleTimeoutMillis = read,
+                        idleTimeoutMillis = maxOf(read, 120_000L),
                         dnsTimeoutMillis = connect,
                         handshakeTimeoutMillis = connect,
                         responseHeadersTimeoutMillis = LOGIN_HEADERS_TIMEOUT_MS,
