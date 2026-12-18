@@ -20,6 +20,10 @@ android {
 
         testInstrumentationRunner "android.support.test.runner.AndroidJUnitRunner"
 
+        // Private DoH endpoint injected at build time only (CI secret / local -P property);
+        // never commit a real endpoint to the public repo. Empty = public fallback resolvers.
+        def katDohEndpoint = (project.findProperty('katDohEndpoint') ?: System.getenv('KAT_DOH_ENDPOINT') ?: '').toString().replace('\\', '\\\\').replace('"', '\\"')
+        buildConfigField "String", "KAT_DOH_ENDPOINT", "\"${katDohEndpoint}\""
     }
 
     buildTypes {

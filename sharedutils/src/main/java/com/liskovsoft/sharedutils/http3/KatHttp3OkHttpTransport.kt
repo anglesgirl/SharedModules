@@ -1,6 +1,7 @@
 package com.liskovsoft.sharedutils.http3
 
 import android.os.Build
+import com.liskovsoft.sharedutils.BuildConfig
 import com.liskovsoft.sharedutils.okhttp.OkHttpManager
 import com.liskovsoft.sharedutils.prefs.GlobalPreferences
 import dev.kathttp3.DnsResolver
@@ -71,7 +72,10 @@ object KatHttp3OkHttpTransport {
                 ?.getString("doh_endpoint", null)
                 ?.trim()?.takeIf { it.startsWith("https://") }
         } catch (_: Exception) { null }
-        val endpoints = listOfNotNull(configured) + listOf(
+        // Priority: user setting (SharedPreferences) > build-time injected private endpoint
+        // (CI secret, never in source) > public Aliyun/360 fallback.
+        val injected = BuildConfig.KAT_DOH_ENDPOINT.trim().takeIf { it.startsWith("https://") }
+        val endpoints = listOfNotNull(configured, injected) + listOf(
             "https://dns.alidns.com/resolve",
             "https://doh.360.cn/resolve",
         )
