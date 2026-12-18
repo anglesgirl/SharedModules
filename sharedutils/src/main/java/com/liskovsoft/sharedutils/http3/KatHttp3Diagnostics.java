@@ -7,7 +7,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
+import java.util.LinkedHashMap;
 import java.util.Locale;
+import java.util.Map;
 import java.util.UUID;
 
 /** Stores Browse load stages and H3 transport outcomes only; it never records headers, query strings, or bodies. */
@@ -16,6 +18,7 @@ public final class KatHttp3Diagnostics {
     private static final ArrayDeque<String> EVENTS = new ArrayDeque<>();
     private static final String PROCESS_SESSION_ID = UUID.randomUUID().toString().substring(0, 8);
     private static long browseCallFactoryEntryCount;
+    private static final Map<String, List<String>> LAST_RESOLVED = new LinkedHashMap<>();
 
     private KatHttp3Diagnostics() { }
 
@@ -73,7 +76,7 @@ public final class KatHttp3Diagnostics {
 
     public static synchronized void recordH3Failure(String host, Throwable error) {
         String type = describeFailure(error);
-        add("Browse " + safeHost(host) + ": KatHttp3 HTTP/3 failed (" + type + "); no fallback");
+        add("Browse " + safeHost(host) + ": KatHttp3 HTTP/3 failed (" + type + "); no fallback" + resolvedSuffix(host));
     }
 
     public static synchronized void recordAppH3Started(String host) {
@@ -86,7 +89,7 @@ public final class KatHttp3Diagnostics {
 
     public static synchronized void recordAppH3Failure(String host, Throwable error) {
         String type = describeFailure(error);
-        add("KatHttp3: HTTP/3 request failed (" + safeHost(host) + ", " + type + "); no fallback");
+        add("KatHttp3: HTTP/3 request failed (" + safeHost(host) + ", " + type + "); no fallback" + resolvedSuffix(host));
     }
 
     public static synchronized void recordMediaH3Started(String host) {
@@ -99,7 +102,7 @@ public final class KatHttp3Diagnostics {
 
     public static synchronized void recordMediaH3Failure(String host, Throwable error) {
         String type = describeFailure(error);
-        add("ExoPlayer KatHttp3: HTTP/3 media request failed (" + safeHost(host) + ", " + type + "); no fallback");
+        add("ExoPlayer KatHttp3: HTTP/3 media request failed (" + safeHost(host) + ", " + type + "); no fallback" + resolvedSuffix(host));
     }
 
     public static synchronized void recordHeadersReceived(String host, int statusCode, long elapsedMs) {
@@ -107,7 +110,23 @@ public final class KatHttp3Diagnostics {
     }
 
     public static synchronized void recordResolved(String host, java.util.List<String> ips, long elapsedMs) {
+        LAST_RESOLVED.put(safeHost(host), new ArrayList<>(ips));
         add("KatHttp3: resolved " + safeHost(host) + " -> " + ips + " in " + elapsedMs + "ms");
+    }
+
+    /** Pinned summary for the diagnostics header: resolved lines scroll out of the event list. */
+    public static synchronized String lastResolvedSummary() {
+        if (LAST_RESOLVED.isEmpty()) return "最近解析: (无)";
+        StringBuilder sb = new StringBuilder("最近解析:");
+        for (Map.Entry<String, List<String>> e : LAST_RESOLVED.entrySet()) {
+            sb.append("\n  ").append(e.getKey()).append(" -> ").append(e.getValue());
+        }
+        return sb.toString();
+    }
+
+    private static String resolvedSuffix(String host) {
+        List<String> ips = LAST_RESOLVED.get(safeHost(host));
+        return ips == null ? " [resolved: none recorded]" : " [resolved: " + ips + "]";
     }
 
     public static synchronized void recordResolveFailed(String host, Throwable error) {
