@@ -8,10 +8,8 @@ import com.liskovsoft.sharedutils.helpers.FileHelpers;
 import com.liskovsoft.sharedutils.helpers.MessageHelpers;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.sharedutils.okhttp.OkHttpManager;
-import okhttp3.Interceptor;
 import okhttp3.MediaType;
 import okhttp3.OkHttpClient;
-import okhttp3.OkHttpClient.Builder;
 import okhttp3.Request;
 import okhttp3.Response;
 import okhttp3.ResponseBody;
@@ -85,7 +83,8 @@ public final class DownloadManager {
             throw new IllegalStateException("Error: bad response");
         }
 
-        mResponseStream = new BufferedInputStream(response.body().byteStream());
+        ResponseBody progressBody = new ProgressResponseBody(response.body(), mRequest.mProgressListener);
+        mResponseStream = new BufferedInputStream(progressBody.byteStream());
 
         if (mRequest.mDestinationUri != null) {
             // NOTE: actual downloading is happen when reading the stream to file
@@ -144,23 +143,7 @@ public final class DownloadManager {
     }
 
     private OkHttpClient createOkHttpClient() {
-        Interceptor intercept = new Interceptor() {
-            @Override
-            public Response intercept(Chain chain) throws IOException {
-                Response originalResponse = chain.proceed(chain.request());
-                return originalResponse.newBuilder().body(new ProgressResponseBody(originalResponse.body(), mRequest.mProgressListener)).build();
-            }
-        };
-
-        //Builder builder = new OkHttpClient.Builder()
-        //        .addNetworkInterceptor(intercept);
-        //
-        //OkHttpCommons.setupBuilder(builder);
-
-        Builder builder = OkHttpManager.instance().getClient().newBuilder()
-                .addNetworkInterceptor(intercept);
-
-        return builder.build();
+        return OkHttpManager.instance().getClient();
     }
 
     private Uri streamToFile(InputStream is, Uri destination) {

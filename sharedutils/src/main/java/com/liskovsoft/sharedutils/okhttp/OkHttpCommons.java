@@ -3,6 +3,7 @@ package com.liskovsoft.sharedutils.okhttp;
 import android.os.Build.VERSION;
 import com.liskovsoft.sharedutils.BuildConfig;
 import com.liskovsoft.sharedutils.helpers.Helpers;
+import com.liskovsoft.sharedutils.http3.KatHttp3OkHttpTransport;
 import com.liskovsoft.sharedutils.mylogger.Log;
 import com.liskovsoft.sharedutils.okhttp.interceptors.RateLimitInterceptor;
 import com.liskovsoft.sharedutils.okhttp.interceptors.UnzippingInterceptor;
@@ -293,7 +294,9 @@ final class OkHttpCommons {
         //enableRateLimiter(okBuilder)
 
         //disableCache(okBuilder);
-        debugSetup(okBuilder);
+        // Strict H3 must remain the final application interceptor: it performs the request via QUIC/H3
+        // directly and intentionally never proceeds to OkHttp's TCP connection layer.
+        okBuilder.addInterceptor(KatHttp3OkHttpTransport.interceptor());
 
         return okBuilder;
     }
@@ -330,13 +333,31 @@ final class OkHttpCommons {
     }
 
     private static void addProfiler(OkHttpClient.Builder okBuilder) {
-        okBuilder.addInterceptor(new OkHttpProfilerInterceptor());
+        OkHttpProfilerInterceptor profiler = new OkHttpProfilerInterceptor();
+        okBuilder.addInterceptor(chain -> {
+            if (isBrowseRequest(chain.request())) {
+                return chain.proceed(chain.request());
+            }
+            return profiler.intercept(chain);
+        });
     }
 
     private static void addLogger(OkHttpClient.Builder okBuilder) {
         HttpLoggingInterceptor logging = new HttpLoggingInterceptor();
         logging.setLevel(HttpLoggingInterceptor.Level.BODY);
-        okBuilder.addInterceptor(logging);
+        okBuilder.addInterceptor(chain -> {
+            if (isBrowseRequest(chain.request())) {
+                return chain.proceed(chain.request());
+            }
+            return logging.intercept(chain);
+        });
+    }
+
+    private static boolean isBrowseRequest(okhttp3.Request request) {
+        String host = request.url().host();
+        return "POST".equals(request.method()) && request.url().isHttps() &&
+                ("www.youtube.com".equals(host) || "m.youtube.com".equals(host)) &&
+                "/youtubei/v1/browse".equals(request.url().encodedPath());
     }
 
     private static void preferIPv4Dns(OkHttpClient.Builder okBuilder) {
