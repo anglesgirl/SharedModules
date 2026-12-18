@@ -3,7 +3,9 @@ package com.liskovsoft.sharedutils.http3
 import android.os.Build
 import com.liskovsoft.sharedutils.okhttp.OkHttpManager
 import com.liskovsoft.sharedutils.prefs.GlobalPreferences
+import dev.kathttp3.DnsResolver
 import dev.kathttp3.DohResolver
+import dev.kathttp3.ResolvedAddress
 import dev.kathttp3.KatHttp3Call
 import dev.kathttp3.KatHttp3Client
 import dev.kathttp3.KatHttp3ClientConfig
@@ -52,15 +54,43 @@ import java.util.concurrent.atomic.AtomicReference
 object KatHttp3OkHttpTransport {
     private const val MAX_OPEN_TIMEOUT_MS = 10 * 60 * 1000L
     private const val LOGIN_HEADERS_TIMEOUT_MS = 30_000L
+    private const val MEDIA_HEADERS_TIMEOUT_MS = 20_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requestTransformers = CopyOnWriteArrayList<(Request) -> Request>()
     @Volatile private var katClient: KatHttp3Client? = null
-    private const val H3_DOH_ENDPOINT = "https://82sew1c85i.cloudflare-gateway.com/dns-query"
-    // DohResolver always appends HTTPS to the requested types, so A/AAAA addresses and HTTPS/ECH
-    // records all come from this endpoint. DoH requests use platform HTTPS; only the endpoint
-    // hostname itself is bootstrapped through the platform resolver, outside H3.
-    private val h3Resolver by lazy {
-        DohResolver(endpoint = H3_DOH_ENDPOINT, types = listOf("A", "AAAA"))
+    // DoH endpoint is never hard-coded for a private resolver: a user-configured endpoint may be
+    // stored locally in SharedPreferences ("kathttp3"/"doh_endpoint", set via adb or a future
+    // settings UI); otherwise public Aliyun + 360 DoH are used with fallback. DohResolver always
+    // appends HTTPS to the requested types, so A/AAAA and HTTPS/ECH records come from DoH.
+    // DoH requests use platform HTTPS; only the endpoint hostname is bootstrapped by the platform
+    // resolver, outside H3.
+    private val h3Resolver: DnsResolver by lazy {
+        val configured = try {
+            GlobalPreferences.context()
+                ?.getSharedPreferences("kathttp3", android.content.Context.MODE_PRIVATE)
+                ?.getString("doh_endpoint", null)
+                ?.trim()?.takeIf { it.startsWith("https://") }
+        } catch (_: Exception) { null }
+        val endpoints = listOfNotNull(configured) + listOf(
+            "https://dns.alidns.com/resolve",
+            "https://doh.360.cn/resolve",
+        )
+        val resolvers = endpoints.distinct().map { DohResolver(endpoint = it, types = listOf("A", "AAAA")) }
+        object : DnsResolver {
+            override fun resolve(host: String, port: Int): List<ResolvedAddress> {
+                var lastError: Exception? = null
+                for (resolver in resolvers) {
+                    try {
+                        val result = resolver.resolve(host, port)
+                        if (result.isNotEmpty()) return result
+                    } catch (e: Exception) {
+                        lastError = e
+                    }
+                }
+                lastError?.let { throw it }
+                return emptyList()
+            }
+        }
     }
 
     @JvmStatic
@@ -102,7 +132,9 @@ object KatHttp3OkHttpTransport {
             ) {
                 chain.call().isCanceled
             }
+            val headersStartedAt = System.currentTimeMillis()
             val headers = stream.awaitHeaders()
+            KatHttp3Diagnostics.recordHeadersReceived(host, headers.first, System.currentTimeMillis() - headersStartedAt)
             val responseBody = KatStreamingResponseBody(headers.second, stream)
             return Response.Builder()
                 .request(request)
@@ -196,7 +228,7 @@ object KatHttp3OkHttpTransport {
                         idleTimeoutMillis = read,
                         dnsTimeoutMillis = connect,
                         handshakeTimeoutMillis = connect,
-                        responseHeadersTimeoutMillis = MAX_OPEN_TIMEOUT_MS,
+                        responseHeadersTimeoutMillis = LOGIN_HEADERS_TIMEOUT_MS,
                         readTimeoutMillis = maxOf(read, 60_000L),
                         writeTimeoutMillis = write,
                         callTimeoutMillis = MAX_OPEN_TIMEOUT_MS,
@@ -235,14 +267,11 @@ object KatHttp3OkHttpTransport {
             request.url().encodedPath() == "/youtubei/v1/browse"
 
     private fun responseHeadersTimeoutFor(request: Request): Long {
-        if (request.url().host() != "www.youtube.com") return MAX_OPEN_TIMEOUT_MS
-
-        val path = request.url().encodedPath()
-        return if (path == "/tv" || path.startsWith("/s/player/") || path.startsWith("/o/oauth2/")) {
-            LOGIN_HEADERS_TIMEOUT_MS
-        } else {
-            MAX_OPEN_TIMEOUT_MS
-        }
+        // Tight, visible failure instead of a 10-minute silent spin: media segments and API
+        // calls either return headers in seconds or the node/path is dead.
+        val host = request.url().host()
+        if (host.endsWith(".googlevideo.com") || host == "googlevideo.com") return MEDIA_HEADERS_TIMEOUT_MS
+        return LOGIN_HEADERS_TIMEOUT_MS
     }
 
     private class RequestDiagnostics(private val host: String, private val browse: Boolean) {

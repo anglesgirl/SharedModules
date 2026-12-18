@@ -102,6 +102,14 @@ public final class KatHttp3Diagnostics {
         add("ExoPlayer KatHttp3: HTTP/3 media request failed (" + safeHost(host) + ", " + type + "); no fallback");
     }
 
+    public static synchronized void recordHeadersReceived(String host, int statusCode, long elapsedMs) {
+        add("KatHttp3: headers received (" + safeHost(host) + "), HTTP " + statusCode + ", " + elapsedMs + "ms");
+    }
+
+    public static synchronized void recordPoTokenStage(String stage) {
+        add("PoToken: " + stage);
+    }
+
     /** Keeps phase information for timeouts without logging request data or exception messages. */
     public static String describeFailure(Throwable error) {
         if (error == null) return "unknown";
