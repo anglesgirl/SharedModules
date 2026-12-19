@@ -13,6 +13,7 @@ import dev.kathttp3.KatHttp3ClientConfig
 import dev.kathttp3.KatHttp3Exception
 import dev.kathttp3.KatHttp3Header
 import dev.kathttp3.KatHttp3TimeoutPhase
+import dev.kathttp3.QuicTransportException
 import dev.kathttp3.KatHttp3Request
 import dev.kathttp3.KatHttp3RequestBody
 import dev.kathttp3.KatHttp3StreamEvent
@@ -56,8 +57,8 @@ import java.util.concurrent.atomic.AtomicReference
 /** Routes shared OkHttp traffic through KatHttp3 only. It never calls chain.proceed(). */
 object KatHttp3OkHttpTransport {
     private const val MAX_OPEN_TIMEOUT_MS = 10 * 60 * 1000L
-    private const val LOGIN_HEADERS_TIMEOUT_MS = 30_000L
-    private const val MEDIA_HEADERS_TIMEOUT_MS = 20_000L
+    private const val LOGIN_HEADERS_TIMEOUT_MS = 15_000L
+    private const val MEDIA_HEADERS_TIMEOUT_MS = 12_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val requestTransformers = CopyOnWriteArrayList<(Request) -> Request>()
     @Volatile private var katClient: KatHttp3Client? = null
@@ -200,6 +201,11 @@ object KatHttp3OkHttpTransport {
         while (cur != null) {
             if (cur is KatHttp3Exception.Timeout &&
                 (cur.phase == KatHttp3TimeoutPhase.Handshake || cur.phase == KatHttp3TimeoutPhase.Connect)) return true
+            // Native/transport failures on the lossy UDP path are just as
+            // transient as handshake timeouts (device: Native same-second
+            // failure, then H3 200 on next request). Retry them too.
+            if (cur is KatHttp3Exception.Native || cur is KatHttp3Exception.NetworkLost ||
+                cur is KatHttp3Exception.Dns || cur is QuicTransportException) return true
             if (cur is InterruptedException) return true
             cur = cur.cause
         }
@@ -274,9 +280,10 @@ object KatHttp3OkHttpTransport {
         return synchronized(this) {
             katClient ?: run {
                 val shared = OkHttpManager.instance().client
-                // Multi-IP staggered race needs room: shared OkHttp connect
-                // timeout (often 10s) was eaten by the first dead IP.
-                val connect = shared.connectTimeoutMillis().toLong().coerceAtLeast(15_000L)
+                // 8s connect/handshake budget: long enough for the multi-IP
+                // staggered race, short enough that the 3-attempt retry
+                // above still has budget (15s floor ate ~20s per failure).
+                val connect = 8_000L
                 val read = shared.readTimeoutMillis().toLong().coerceAtLeast(1)
                 val write = shared.writeTimeoutMillis().toLong().coerceAtLeast(1)
                 KatHttp3Client(
