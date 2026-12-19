@@ -214,7 +214,9 @@ object KatHttp3OkHttpTransport {
 
     private fun isReplayable(request: Request): Boolean {
         val body = request.body() ?: return true
-        return try { !body.isOneShot() } catch (_: Exception) { request.method() == "GET" || request.method() == "HEAD" }
+        // OkHttp 3.x RequestBody has no isOneShot(); a known content
+        // length means an in-memory/repeatable body (Browse POST included).
+        return try { body.contentLength() >= 0 } catch (_: Exception) { request.method() == "GET" || request.method() == "HEAD" }
     }
 
     private fun toKatRequest(request: Request): KatHttp3Request {
