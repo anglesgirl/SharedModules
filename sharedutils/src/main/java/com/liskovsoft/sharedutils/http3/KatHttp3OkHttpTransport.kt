@@ -133,7 +133,7 @@ object KatHttp3OkHttpTransport {
     private fun execute(chain: Interceptor.Chain, request: Request): Response {
         val host = request.url().host()
         val isBrowse = isBrowseRequest(request)
-        val transport = RequestDiagnostics(host, isBrowse)
+        val transport = RequestDiagnostics(host + request.url().encodedPath(), isBrowse) // path only, no query: identifies 400s
         transport.started()
         try {
             requireH3Available(request.url().toString())
