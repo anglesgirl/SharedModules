@@ -94,7 +94,12 @@ object KatHttp3OkHttpTransport {
                             // Dedupe + cap: native races these staggered; log the
                             // exact IPs so a handshake timeout screenshot shows
                             // whether resolution or UDP path is at fault.
-                            val deduped = result.distinctBy { it.ip to it.port }.take(8)
+                            // IPv4-only when available: device IPv6 path is
+                            // dead (resolved v6 never handshakes), racing it
+                            // wastes the connect budget. Keep v6 only if no v4.
+                            val v4 = result.filter { !it.ip.contains(':') }
+                            val deduped = (if (v4.isNotEmpty()) v4 else result)
+                                .distinctBy { it.ip to it.port }.take(8)
                             KatHttp3Diagnostics.recordResolved(
                                 host, deduped.map { it.ip },
                                 System.currentTimeMillis() - startedAt,
@@ -153,6 +158,7 @@ object KatHttp3OkHttpTransport {
             var headers: Pair<Int, okhttp3.Headers>? = null
             var stream: H3ResponseStream? = null
             var attempt = 0
+            val maxAttempts = if (isLoginRequest(request)) 6 else 3
             while (true) {
                 attempt++
                 val call = client().executeStreaming(toKatRequest(request))
@@ -167,9 +173,9 @@ object KatHttp3OkHttpTransport {
                     stream = s2
                             break
                 } catch (e: Exception) {
-                    if (attempt >= 3 || chain.call().isCanceled || !isRetryable(e) || !isReplayable(request)) throw e
+                    if (attempt >= maxAttempts || chain.call().isCanceled || !isRetryable(e) || !isReplayable(request)) throw e
                     KatHttp3Diagnostics.recordRetry(host, attempt, e)
-                    Thread.sleep(300L * attempt)
+                    Thread.sleep(500L * attempt)
                 }
             }
             val headers2 = headers!!
@@ -292,7 +298,7 @@ object KatHttp3OkHttpTransport {
                     config = KatHttp3ClientConfig(
                         connectTimeoutMillis = connect,
                         requestTimeoutMillis = MAX_OPEN_TIMEOUT_MS,
-                        idleTimeoutMillis = maxOf(read, 120_000L),
+                        idleTimeoutMillis = maxOf(read, 300_000L),
                         dnsTimeoutMillis = connect,
                         handshakeTimeoutMillis = connect,
                         responseHeadersTimeoutMillis = LOGIN_HEADERS_TIMEOUT_MS,
@@ -301,7 +307,7 @@ object KatHttp3OkHttpTransport {
                         callTimeoutMillis = MAX_OPEN_TIMEOUT_MS,
                         followRedirects = true,
                         enableCookies = false,
-                        enable0Rtt = false,
+                        enable0Rtt = true, // session resumption: skip full handshake on reconnect
                         resolver = h3Resolver,
                     ),
                     applicationContext = GlobalPreferences.context()?.applicationContext,
@@ -326,6 +332,11 @@ object KatHttp3OkHttpTransport {
         if (proxies.any { it.type() != Proxy.Type.DIRECT }) {
             throw IOException("KatHttp3 does not support the configured proxy; no TCP or proxy bypass fallback is configured")
         }
+    }
+
+    private fun isLoginRequest(request: Request): Boolean {
+        val path = request.url().encodedPath()
+        return path == "/tv" || path.contains("device") || path.contains("oauth")
     }
 
     private fun isBrowseRequest(request: Request): Boolean =
